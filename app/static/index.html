@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VéloFlux - Gestion des vélos en libre-service</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="marque">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <circle cx="12" cy="32" r="9" class="roue"/><circle cx="36" cy="32" r="9" class="roue"/>
+      <path d="M12 32 L20 18 L30 18 L36 32 M20 18 L26 32 L12 32 M26 32 L30 18 M18 13 h6" class="cadre"/>
+    </svg>
+    <div><h1>VéloFlux</h1><p>Vélos en libre-service · baie de San Francisco · 4 bases NoSQL</p></div>
+  </div>
+  <div class="entete-droite">
+    <span class="direct"><i></i>EN DIRECT <b id="horloge">--:--:--</b></span>
+    <div id="sante" class="sante" title="État des 4 bases"></div>
+  </div>
+</header>
+
+<nav id="onglets">
+  <button data-onglet="accueil" class="actif">Vue d'ensemble</button>
+  <button data-onglet="choix" class="onglet-phare">Pourquoi ces SGBD <span class="pastille">choix</span></button>
+  <button data-onglet="redis">Temps réel <span class="pastille redis">Redis</span></button>
+  <button data-onglet="mongo">Gestion &amp; KPIs <span class="pastille mongo">MongoDB</span></button>
+  <button data-onglet="cassandra">Historique <span class="pastille cassandra">Cassandra</span></button>
+  <button data-onglet="neo4j">Réseau &amp; flux <span class="pastille neo4j">Neo4j</span></button>
+  <button data-onglet="jumeau" class="onglet-phare">Jumeau prédictif <span class="pastille">4 bases</span></button>
+  <button data-onglet="powerbi">Power BI</button>
+</nav>
+
+<main>
+<!-- ======================= VUE D'ENSEMBLE ======================= -->
+<section id="accueil" class="onglet actif">
+  <div class="tuiles" id="tuiles"></div>
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Disponibilité des stations en direct <span class="source redis">Redis</span></h2>
+      <p class="aide">Cliquez sur la carte pour chercher les stations proches (GEOSEARCH).</p>
+      <div id="carte-stations" class="carte-geo"></div>
+      <div class="legende">
+        <span><i style="background:var(--critique)"></i>Vide</span>
+        <span><i style="background:var(--attention)"></i>Moins de 3 vélos</span>
+        <span><i style="background:var(--bon)"></i>Disponible</span>
+        <span><i style="background:var(--serie-1)"></i>Pleine</span>
+      </div>
+    </div>
+    <div class="carte">
+      <h2>Stations proches du point cliqué <span class="source redis">Redis</span></h2>
+      <table id="table-proches"><thead><tr><th>Station</th><th>Distance</th><th>Vélos</th><th>Places</th></tr></thead><tbody><tr><td colspan="4" class="vide">Cliquez sur la carte</td></tr></tbody></table>
+      <h2 style="margin-top:1.2rem">Rôle de chaque base</h2>
+      <ul class="roles">
+        <li><span class="source mongo">MongoDB</span> fiches utilisateurs, vélos, stations, pannes, avis · CRUD · agrégations</li>
+        <li><span class="source cassandra">Cassandra</span> historique daté des trajets et relevés capteurs · compteurs horaires</li>
+        <li><span class="source redis">Redis</span> disponibilité en direct, trajets en cours, classements, recherche géo</li>
+        <li><span class="source neo4j">Neo4j</span> graphe des flux entre stations, rééquilibrage, recommandations</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= REDIS ======================= -->
+<section id="redis" class="onglet">
+  <div class="tuiles" id="tuiles-live"></div>
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Emprunter / rendre un vélo <span class="source">4 bases</span></h2>
+      <form id="form-emprunt" class="formulaire">
+        <label>Utilisateur <input name="user_id" value="U00042" required></label>
+        <label>Station <input name="station_id" type="number" value="67" required></label>
+        <label class="duree">Durée simulée (min) <input name="duree" type="number" value="12" min="1"></label>
+        <div class="boutons">
+          <button type="button" data-action="emprunter">Emprunter</button>
+          <button type="button" data-action="rendre" class="secondaire">Rendre</button>
+        </div>
+      </form>
+      <pre id="resultat-emprunt" class="resultat"></pre>
+      <h2>Fil d'événements <span class="source redis">LIST</span></h2>
+      <ul id="fil" class="fil"></ul>
+    </div>
+    <div class="carte">
+      <h2>Top stations (départs) <span class="source redis">SORTED SET</span></h2>
+      <div class="graphe"><canvas id="g-top-stations"></canvas></div>
+      <div class="grille-2 serre">
+        <div><h3>Stations vides</h3><ul id="liste-vides" class="liste-courte"></ul></div>
+        <div><h3>Stations pleines</h3><ul id="liste-pleines" class="liste-courte"></ul></div>
+      </div>
+      <h3>Usagers les plus actifs</h3>
+      <ol id="top-users" class="liste-courte"></ol>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= MONGODB ======================= -->
+<section id="mongo" class="onglet">
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Revenus par zone et abonnement <span class="source mongo">$group + $lookup</span></h2>
+      <div class="graphe"><canvas id="g-revenus-zone"></canvas></div>
+    </div>
+    <div class="carte">
+      <h2>Revenus par jour <span class="source mongo">$group</span></h2>
+      <div class="graphe"><canvas id="g-revenus-jour"></canvas></div>
+    </div>
+    <div class="carte">
+      <h2>Pannes par type et gravité <span class="source mongo">$group</span></h2>
+      <div class="graphe"><canvas id="g-pannes"></canvas></div>
+    </div>
+    <div class="carte">
+      <h2>Délai moyen de réparation (h) <span class="source mongo">$subtract dates</span></h2>
+      <div class="graphe"><canvas id="g-delai"></canvas></div>
+    </div>
+    <div class="carte">
+      <h2>Stations les mieux / moins bien notées <span class="source mongo">$facet</span></h2>
+      <div class="grille-2 serre">
+        <div><h3>Meilleures</h3><ol id="notes-top" class="liste-courte"></ol></div>
+        <div><h3>Pires</h3><ol id="notes-flop" class="liste-courte"></ol></div>
+      </div>
+    </div>
+    <div class="carte">
+      <h2>Vélo classique vs électrique <span class="source mongo">$avg</span></h2>
+      <table id="table-types"><thead><tr><th>Type</th><th>Trajets</th><th>Durée moy.</th><th>Distance moy.</th><th>Coût moy.</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+
+  <div class="carte">
+    <h2>Utilisateurs (CRUD) <span class="source mongo">find · insert · update · delete</span></h2>
+    <div class="barre">
+      <input id="recherche-user" placeholder="Rechercher nom, prénom, e-mail, U00042...">
+      <button id="btn-nouvel-user">+ Nouvel utilisateur</button>
+    </div>
+    <form id="form-user" class="formulaire cache">
+      <input type="hidden" name="_id">
+      <label>Prénom <input name="prenom" required></label>
+      <label>Nom <input name="nom" required></label>
+      <label>E-mail <input name="email" type="email" required></label>
+      <label>Genre <select name="genre"><option>Female</option><option>Male</option><option>Other</option><option>Unknown</option></select></label>
+      <label>Année de naissance <input name="annee_naissance" type="number" min="1930" max="2010"></label>
+      <label>Abonnement <select name="type_abonnement"><option value="abonne">abonné</option><option value="occasionnel">occasionnel</option></select></label>
+      <label class="case"><input name="programme_tarif_reduit" type="checkbox"> Tarif réduit</label>
+      <div class="boutons"><button type="submit">Enregistrer</button><button type="button" id="btn-annuler-user" class="secondaire">Annuler</button></div>
+    </form>
+    <table id="table-users"><thead><tr><th>ID</th><th>Nom</th><th>E-mail</th><th>Abonnement</th><th>Inscription</th><th></th></tr></thead><tbody></tbody></table>
+    <div class="pagination"><button id="page-prec" class="secondaire">←</button><span id="page-info"></span><button id="page-suiv" class="secondaire">→</button></div>
+    <div id="fiche-user" class="fiche cache"></div>
+  </div>
+
+  <div class="carte">
+    <h2>Pannes <span class="source">MongoDB + Redis + Neo4j</span></h2>
+    <div class="barre">
+      <select id="filtre-statut"><option value="">Tous statuts</option><option value="ouverte">ouverte</option><option value="resolue">résolue</option></select>
+      <select id="filtre-gravite"><option value="">Toutes gravités</option><option>mineure</option><option>majeure</option><option>critique</option></select>
+      <span id="total-pannes" class="aide"></span>
+    </div>
+    <form id="form-panne" class="formulaire en-ligne">
+      <label>Vélo <input name="velo_id" type="number" value="11" required></label>
+      <label>Station <input name="station_id" type="number" value="285" required></label>
+      <label>Type <select name="type_panne"><option>frein</option><option>pneu</option><option>chaine</option><option>selle</option><option>eclairage</option><option>derailleur</option><option>batterie</option><option>moteur</option></select></label>
+      <label>Gravité <select name="gravite"><option>mineure</option><option>majeure</option><option>critique</option></select></label>
+      <button type="submit">Déclarer</button>
+    </form>
+    <table id="table-pannes"><thead><tr><th>ID</th><th>Vélo</th><th>Station</th><th>Type</th><th>Gravité</th><th>Statut</th><th>Signalée le</th><th></th></tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<!-- ======================= CASSANDRA ======================= -->
+<section id="cassandra" class="onglet">
+  <div class="carte">
+    <h2>Trajets moyens par heure : semaine vs week-end <span class="source cassandra">table de compteurs</span></h2>
+    <div class="graphe haut"><canvas id="g-heures"></canvas></div>
+  </div>
+  <div class="carte">
+    <h2>Trajets par jour <span class="source cassandra">trajets_par_heure</span></h2>
+    <div class="graphe"><canvas id="g-par-jour"></canvas></div>
+  </div>
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Historique d'un utilisateur <span class="source cassandra">partition user_id</span></h2>
+      <div class="barre"><input id="c-user" value="U07394"><button id="btn-c-user">Afficher</button></div>
+      <table id="table-c-user"><thead><tr><th>Début</th><th>Trajet</th><th>Durée</th><th>Coût</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="carte">
+      <h2>Batterie d'un vélo électrique <span class="source cassandra">partition velo_id</span></h2>
+      <div class="barre"><input id="c-velo" type="number" value="5276"><button id="btn-c-velo">Afficher</button></div>
+      <div class="graphe"><canvas id="g-batterie"></canvas></div>
+      <p id="info-batterie" class="aide"></p>
+    </div>
+  </div>
+  <div class="carte">
+    <h2>Départs d'une station pour un jour <span class="source cassandra">partition (station, jour)</span></h2>
+    <div class="barre"><input id="c-station" type="number" value="58"><input id="c-jour" type="date" value="2019-02-20"><button id="btn-c-station">Afficher</button><span id="info-station-jour" class="aide"></span></div>
+    <div class="graphe"><canvas id="g-station-jour"></canvas></div>
+  </div>
+</section>
+
+<!-- ======================= NEO4J ======================= -->
+<section id="neo4j" class="onglet">
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Principaux flux origine → destination <span class="source neo4j">(:Station)-[:FLUX]->(:Station)</span></h2>
+      <div id="carte-flux" class="carte-geo"></div>
+      <p class="aide">Épaisseur du trait = nombre de trajets. Cercles : orange = la station se remplit, bleu = elle se vide.</p>
+    </div>
+    <div class="carte">
+      <h2>Stations les plus déséquilibrées <span class="source neo4j">arrivées − départs</span></h2>
+      <div class="graphe haut"><canvas id="g-desequilibre"></canvas></div>
+    </div>
+  </div>
+  <div class="carte">
+    <h2>Plan de rééquilibrage <span class="source neo4j">point.distance()</span></h2>
+    <p class="aide">Pour chaque station qui se vide : la station la plus proche (moins de 3 km) qui accumule des vélos.</p>
+    <table id="table-reeq"><thead><tr><th>Station qui se vide</th><th>Solde</th><th>Aller chercher les vélos à</th><th>Solde source</th><th>Distance</th></tr></thead><tbody></tbody></table>
+  </div>
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Recommandations depuis une station <span class="source neo4j">2 sauts</span></h2>
+      <div class="barre"><input id="n-station" type="number" value="67"><button id="btn-n-station">Analyser</button></div>
+      <div class="grille-2 serre">
+        <div><h3>Destinations fréquentes</h3><ol id="reco-dest" class="liste-courte"></ol></div>
+        <div><h3>Ses usagers fréquentent aussi</h3><ol id="reco-aussi" class="liste-courte"></ol></div>
+      </div>
+    </div>
+    <div class="carte">
+      <h2>Stations « carrefours » <span class="source neo4j" id="methode-hubs">PageRank</span></h2>
+      <ol id="hubs" class="liste-courte"></ol>
+    </div>
+    <div class="carte">
+      <h2>Vélos à risque <span class="source neo4j">(:Velo)-[:A_EU]->(:Panne)</span></h2>
+      <table id="table-risque"><thead><tr><th>Vélo</th><th>Type</th><th>Pannes</th><th>Types de panne</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="carte">
+      <h2>Communautés de stations <span class="source neo4j">Louvain</span></h2>
+      <p class="aide">Groupes de stations qui échangent surtout entre elles, comparés à la zone géographique.</p>
+      <table id="table-commu"><thead><tr><th>Groupe</th><th>Stations</th><th>Zones</th><th>Exemples</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</section>
+
+
+<!-- ======================= POURQUOI CES SGBD ======================= -->
+<section id="choix" class="onglet">
+  <div class="carte bandeau heros">
+    <div>
+      <h2 class="grand">Une question, une base : le choix exact de chaque SGBD</h2>
+      <p class="aide">On ne choisit pas une base pour ses données mais pour <b>la question qu'on lui pose</b>. Chaque fiche dit ce que la base fait ici et pourquoi les 3 autres ne le feraient pas aussi bien. La matrice couvre les 16 besoins de l'application ; le duel compare deux bases ; le banc d'essai le prouve avec des temps mesurés en direct.</p>
+    </div>
+  </div>
+
+  <div class="fiches-sgbd" id="fiches-sgbd"></div>
+
+  <div class="carte">
+    <h2>Matrice de décision : 16 besoins × 4 bases</h2>
+    <p class="aide">★ base choisie · ● possible mais moins bonne · ✕ inadaptée. Cliquez une ligne pour lire les 4 raisons.</p>
+    <div class="matrice-conteneur"><table class="matrice" id="matrice"></table></div>
+    <div class="explication" id="explication"></div>
+  </div>
+
+  <div class="carte">
+    <h2>Duel : pourquoi celle-ci et pas l'autre ?</h2>
+    <div class="duel-choix">
+      <select id="duel-a"></select><span class="vs">contre</span><select id="duel-b"></select>
+    </div>
+    <div class="grille-2 serre" id="duel"></div>
+  </div>
+
+  <div class="carte">
+    <h2>Banc d'essai en direct <span class="source">la même question posée à chaque base</span></h2>
+    <p class="aide">Chaque requête est exécutée 20 fois (5 fois si elle dépasse 50 ms) dans chaque base capable d'y répondre ; on affiche le temps médian. Une base écartée affiche la raison au lieu d'un temps.</p>
+    <div class="barre"><button id="btn-banc">Lancer le banc d'essai</button><span id="banc-info" class="aide"></span></div>
+    <div id="banc" class="banc"></div>
+  </div>
+</section>
+
+<!-- ======================= JUMEAU PRÉDICTIF ======================= -->
+<section id="jumeau" class="onglet">
+  <div class="carte bandeau">
+    <div>
+      <h2>Jumeau numérique prédictif : le réseau dans les prochaines heures</h2>
+      <p class="aide">Une seule requête fait travailler les 4 bases : l'état actuel (Redis) est projeté heure par heure avec le profil appris sur l'historique (Cassandra). Les stations en manque reçoivent un camion dont les donneurs sont choisis dans le graphe (Neo4j) ; le plan est enregistré (MongoDB) ; les stations en manque deviennent « bonus » (Redis).</p>
+    </div>
+    <form id="form-jumeau" class="formulaire en-ligne">
+      <label>Horizon <select name="horizon"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>6</option></select></label>
+      <label>Jour <select name="jour_type"><option value="">aujourd'hui</option><option value="semaine">semaine</option><option value="weekend">week-end</option></select></label>
+      <label>Heure de départ <select name="heure" id="jumeau-heure"><option value="-1">maintenant</option></select></label>
+      <button type="submit">Prévoir</button>
+    </form>
+  </div>
+
+  <div class="pipeline" id="pipeline"></div>
+  <div class="tuiles" id="tuiles-jumeau"></div>
+
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Risque prévu par station <span class="source">Redis + Cassandra</span></h2>
+      <div id="carte-jumeau" class="carte-geo"></div>
+      <div class="legende">
+        <span><i style="background:var(--critique)"></i>Va se vider</span>
+        <span><i style="background:var(--serie-1)"></i>Va déborder</span>
+        <span><i style="background:var(--bon)"></i>Stable</span>
+        <span><i class="anneau"></i>Station bonus</span>
+        <span><i class="trait"></i>Tournée du camion</span>
+      </div>
+    </div>
+    <div class="carte">
+      <h2>Stock prévu d'une station <span class="source cassandra">profil horaire</span></h2>
+      <p class="aide" id="jumeau-station-titre">Cliquez une station sur la carte ou dans le tableau.</p>
+      <div class="graphe"><canvas id="g-jumeau"></canvas></div>
+      <h3>Stations qui vont se vider en premier</h3>
+      <table id="table-jumeau"><thead><tr><th>Station</th><th>Vélos</th><th>Prévision</th><th>Emprunts perdus</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+
+  <div class="carte">
+    <h2>Tournée du camion de rééquilibrage <span class="source neo4j">FLUX + distance</span> <span class="source mongo">plan enregistré</span></h2>
+    <div class="barre">
+      <button id="btn-plan">Générer le plan</button>
+      <button id="btn-executer" class="secondaire" disabled>Exécuter le plan (déplacer les vélos)</button>
+      <span id="plan-info" class="aide"></span>
+    </div>
+    <table id="table-plan"><thead><tr><th>#</th><th>Charger à (surplus)</th><th>Livrer à (manque)</th><th>Vélos</th><th>Distance</th><th>Trajets historiques</th><th>Urgence</th></tr></thead><tbody><tr><td colspan="7" class="vide">Cliquez sur « Générer le plan »</td></tr></tbody></table>
+  </div>
+
+  <div class="grille-2">
+    <div class="carte">
+      <h2>Classement éco <span class="source redis">SORTED SET</span></h2>
+      <p class="aide">Rendre son vélo dans une station bonus rapporte 10 points (Redis + MongoDB).</p>
+      <ol id="eco-top" class="liste-courte"></ol>
+      <h3>Stations bonus actives <span class="aide" id="eco-ttl"></span></h3>
+      <ul id="eco-stations" class="liste-courte"></ul>
+    </div>
+    <div class="carte">
+      <h2>Historique des plans <span class="source mongo">plans_reequilibrage</span></h2>
+      <table id="table-plans"><thead><tr><th>Plan</th><th>Stations</th><th>Vélos</th><th>Distance</th><th>Statut</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= POWER BI ======================= -->
+<section id="powerbi" class="onglet">
+  <div class="carte">
+    <h2>Exports pour Power BI <span class="source">API → 4 bases</span></h2>
+    <p class="aide">Dans Power BI Desktop : Obtenir des données → Web → coller une adresse ci-dessous (JSON), ou utiliser le fichier <code>powerbi/VeloFlux_PowerQuery.pq</code>. Le lien CSV télécharge la même table.</p>
+    <table id="table-powerbi"><thead><tr><th>Table</th><th>Bases</th><th>Lignes</th><th>Adresse pour Power BI</th><th>CSV</th></tr></thead><tbody></tbody></table>
+  </div>
+</section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/static/choix.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

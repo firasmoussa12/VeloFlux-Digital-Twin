@@ -1,0 +1,44 @@
+# Commandes Redis à montrer en soutenance
+# Lancer le shell :  docker exec -it velos-redis redis-cli
+
+# --- Hash : état d'une station (lecture O(1))
+HGETALL station:67
+HGET station:58 velos_dispo
+
+# --- Set : vélos présents à la station
+SMEMBERS station:58:velos
+SCARD station:58:velos
+
+# --- Emprunt atomique : SPOP retire un vélo au hasard ; deux clients ne peuvent pas avoir le même
+SPOP station:58:velos
+HINCRBY station:58 velos_dispo -1
+HINCRBY station:58 places_libres 1
+
+# --- Trajet en cours avec expiration automatique (TTL de 3 h)
+SET trajet_en_cours:U00042 '{"velo_id":981,"station_depart":58}' EX 10800
+TTL trajet_en_cours:U00042
+GET trajet_en_cours:U00042
+
+# --- GEO : stations à moins de 500 m de la gare Caltrain
+GEOSEARCH stations:geo FROMLONLAT -122.395 37.776 BYRADIUS 500 m WITHDIST ASC
+GEODIST stations:geo 67 58 m
+
+# --- Sorted Set : classements toujours triés
+ZREVRANGE classement:departs 0 9 WITHSCORES
+ZINCRBY classement:departs 1 58
+ZSCORE classement:utilisateurs U07394
+ZREVRANK classement:departs 67
+
+# --- Compteurs et identifiants atomiques
+INCR seq:location
+GET compteur:trajets_en_cours
+GET compteur:revenu_live
+
+# --- Fil d'événements (liste bornée aux 100 derniers)
+LRANGE evenements 0 9
+
+# --- Pub/Sub : ouvrir un 2e terminal avec SUBSCRIBE, puis déclarer une panne critique dans l'appli
+SUBSCRIBE alertes
+
+# --- Mesure de vitesse
+redis-benchmark -q -n 100000 -t get,set,incr

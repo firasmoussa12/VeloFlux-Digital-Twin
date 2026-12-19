@@ -1,0 +1,94 @@
+# Projet "Gestion des vélos en libre-service" - 4 SGBD NoSQL + application Python
+# Lancement : docker compose up -d --build   puis ouvrir http://localhost:8080
+
+services:
+
+  mongo:                      # Base de référence (CRUD + agrégations)
+    image: mongo:7
+    container_name: velos-mongo
+    ports: ["27017:27017"]
+    volumes: [mongo_data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  cassandra:                  # Historique massif daté (trajets, relevés capteurs)
+    image: cassandra:4.1
+    container_name: velos-cassandra
+    ports: ["9042:9042"]
+    environment:
+      MAX_HEAP_SIZE: 1G       # limite la RAM (un PC portable suffit)
+      HEAP_NEWSIZE: 200M
+      CASSANDRA_CLUSTER_NAME: velos-cluster
+    volumes: [cassandra_data:/var/lib/cassandra]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces' > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s       # Cassandra met environ 1 minute à démarrer
+
+  redis:                      # Temps réel (disponibilité, classements, trajets en cours)
+    image: redis:7-alpine
+    container_name: velos-redis
+    ports: ["6379:6379"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  neo4j:                      # Graphe des flux entre stations
+    image: neo4j:5
+    container_name: velos-neo4j
+    ports: ["7474:7474", "7687:7687"]   # 7474 = navigateur Neo4j
+    environment:
+      NEO4J_AUTH: neo4j/velos12345
+      NEO4J_PLUGINS: '["graph-data-science"]'   # PageRank, Louvain
+      NEO4J_server_memory_heap_max__size: 1G
+    volumes: [neo4j_data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p velos12345 'RETURN 1' > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+
+  app:                        # API Python (FastAPI) + front-end + chargement des données
+    build: ./app
+    container_name: velos-app
+    ports: ["8080:8000"]       # PC:conteneur (8000 était déjà pris sur le PC)
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      CASSANDRA_HOSTS: cassandra
+      REDIS_HOST: redis
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: velos12345
+      DATA_DIR: /data
+      FORCE_RELOAD: "0"       # mettre "1" pour tout recharger depuis les CSV
+    volumes: ["./data:/data:ro"]
+    depends_on:
+      mongo: {condition: service_healthy}
+      cassandra: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      neo4j: {condition: service_healthy}
+
+  simulateur:                 # Génère des emprunts/retours en continu (dashboard temps réel)
+    build: ./app
+    container_name: velos-simulateur
+    command: ["python", "simulateur.py"]
+    environment:
+      API_URL: http://app:8000
+    depends_on: [app]
+    restart: on-failure
+
+volumes:
+  mongo_data:
+  cassandra_data:
+  redis_data:
+  neo4j_data:
